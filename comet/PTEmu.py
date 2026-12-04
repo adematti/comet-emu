@@ -197,12 +197,21 @@ class PTEmu:
     reparametrisation: str, optional
         Scheme for the reparametrisation of nuisance parameters, possible
         choices are None and "TCM". Defaults to None.
+    clip: bool, optional
+        If **True** (default), the emulator inputs (the shape parameters and
+        the derived :math:`\sigma_{12}` and :math:`f`) are clipped to their
+        training ranges, so that outside them the prediction is the one at
+        the nearest edge. If **False**, the emulators are evaluated at the
+        requested point, extrapolated beyond the training ranges. Either
+        way, out-of-range derived :math:`\sigma_{12}` / :math:`f` are flagged
+        in **_range_nan_factor** on the JAX path.
     """
 
     def __init__(self, model, use_Mpc=True, bias_basis='EggScoSmi',
-                 counterterm_basis='Comet', reparametrisation=None):
+                 counterterm_basis='Comet', reparametrisation=None, clip=True):
 
         self.model = model
+        self.clip = bool(clip)
         self.bias_basis = bias_basis
         self.counterterm_basis = counterterm_basis
         self.reparametrisation = reparametrisation
@@ -1220,6 +1229,8 @@ class PTEmu:
         self._range_nan_factor = None
 
         def clip_to_ranges(params_list):
+            if not self.clip:
+                return
             for p in params_list:
                 if p in self.params_ranges:
                     lo, hi = self.params_ranges[p]
@@ -2088,15 +2099,16 @@ class PTEmu:
                         if _use_jax:
                             # JAX path only: record out-of-range derived GP coordinates
                             # in _range_nan_factor for consumers to mask their outputs with
-                            # (the values are still clipped below, so the GP / spline
-                            # evaluation itself stays finite).
+                            # (with clip, the values are then clipped below, so the GP /
+                            # spline evaluation itself stays finite; without, extrapolated).
                             import jax.numpy as jnp
                             in_range = jnp.all((self.params[p] >= lo)
                                                & (self.params[p] <= hi))
                             factor = jnp.where(in_range, 1.0, jnp.nan)
                             self._range_nan_factor = (factor if self._range_nan_factor is None
                                                       else self._range_nan_factor * factor)
-                        self.params[p] = _xp_clip(self.params[p], lo, hi)
+                        if self.clip:
+                            self.params[p] = _xp_clip(self.params[p], lo, hi)
 
                 if 'nonu' not in self.model:
 
